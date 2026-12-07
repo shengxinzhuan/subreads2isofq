@@ -1,80 +1,76 @@
 # subreads2isofq
 
-Recover high-quality Iso-Seq reads from SRA fastq files that lost the original
-PacBio `subreads.bam`.
+**中文** | [English](README_EN.md)
 
-## The problem
+从丢失了原始 PacBio `subreads.bam` 的 SRA fastq 中，重新恢复高质量的 Iso-Seq reads。
 
-Many public Iso-Seq datasets were submitted to NCBI/ENA/DDBJ as plain fastq.
-When the submission is **multi-pass subreads** (the polymerase read chopped
-into per-pass pieces, header like `movie/zmw/start_end`), the information
-needed by the official CCS pipeline (`pbccs`) — chemistry metadata in the
-BAM — is gone for good, and `pbccs` refuses fastq-converted inputs. What
-remains is a pile of redundant, ~85–90% accurate passes of each molecule.
+## 要解决的问题
 
-`subreads2isofq` turns that pile back into **one high-accuracy read per
-molecule**, without any PacBio proprietary tooling:
+许多公共 Iso-Seq 数据集提交到 NCBI/ENA/DDBJ 时只给了 fastq。如果提交的是
+**多 pass subreads**（聚合酶读段被切成一圈一圈的 pass，header 形如
+`movie/zmw/start_end`），官方 CCS 流程（`pbccs`）所需的化学信息就随 BAM
+一起永久丢失了——`pbccs` 拒绝接受 fastq 转换来的输入。手里剩下的只有一堆
+冗余的、准确率仅 ~85–90% 的同一分子的多个 pass。
+
+`subreads2isofq` 不依赖任何 PacBio 官方工具，把这堆 pass 变回
+**每个分子一条高准确度 read**：
 
 ```
 raw.fq.gz ──[zmw_cap]──> reads-ec --py_ont --clr ──[dedup_zmw]──>
-    one high-quality read per ZMW molecule
-    ──(optional)──> splice alignment ──> high-confidence filter
-    ──(optional)──> short-read-guided polish
+    每个 ZMW 分子一条高质量 read
+    ──（可选）──> splice 比对 ──> 高置信过滤
+    ──（可选）──> 短读引导 polish
 ```
 
-1. **zmw_cap** *(optional)* — keep at most N passes per ZMW. Multi-pass runs
-   can average dozens of passes per molecule; capping bounds correction
-   runtime without losing evidence.
-2. **reads-ec `--py_ont --clr`** — all-vs-all overlap error correction ported
-   from hifiasm's corrector, with a CLR-tolerant preset: seed-chaining DP
-   threshold raised (31→128), overlap error rate up to 30%, and the ONT read
-   filter (which would discard pessimistic-quality PacBio CLR reads) disabled.
-3. **dedup_zmw** — after correction, collapse each ZMW back to a single
-   molecule, keeping the longest corrected read. reads-ec renames records to
-   sequential ids but preserves input order, so the join is by record index.
-4. **filter_isoseq** *(optional, needs `--genome`/`--gff`)* — splice-align
-   (`minimap2 -ax splice -u b`) and drop gDNA-like reads, reads with
-   non-canonical/stray junctions, and unsupported novel junctions. Better a
-   smaller clean set than a larger noisy one.
-5. **iso-polish** *(optional, needs `--sr-bam`)* — consensus-guided polishing
-   of the *filtered* reads with short-read evidence. Only safe on the clean
-   filtered set; do not run it on raw alignments.
+1. **zmw_cap**（可选）——每个 ZMW 最多保留 N 个 pass。多 pass 数据平均每
+   分子可有几十个 pass，限流能在不损失证据的前提下控制纠错耗时。
+2. **reads-ec `--py_ont --clr`**——移植自 hifiasm 纠错器的全对全重叠纠错，
+   带 CLR 容忍预设：种子链 DP 阈值上调（31→128）、重叠错误率放宽到 30%、
+   关闭 ONT 读段过滤（它会误丢质量分悲观但真实的 PacBio CLR reads）。
+3. **dedup_zmw**——纠错后把每个 ZMW 折叠回单个分子，保留最长的纠错 read。
+   reads-ec 会把记录名改成顺序编号但保持输入顺序，因此按记录序号对齐回
+   原始 header 的 ZMW。
+4. **filter_isoseq**（可选，需 `--genome`/`--gff`）——splice 比对
+   （`minimap2 -ax splice -u b`）后剔除 gDNA 样 reads、带非经典/乱飘
+   junction 的 reads、以及无支持的新 junction。宁可要小而干净，不要大而脏。
+5. **iso-polish**（可选，需 `--sr-bam`）——用短读证据对**过滤后**的 reads
+   做共识引导 polish。只在干净输入上安全，请勿直接作用于原始比对。
 
-## Install
+## 安装
 
 ```bash
-cargo build --release          # builds target/release/{reads-ec,iso-polish}
+cargo build --release          # 构建 target/release/{reads-ec,iso-polish}
 ```
 
-- Python 3 (stdlib only) for the helper tools.
-- `minimap2` + `samtools` on PATH only if you use the optional stages 4–6.
+- 辅助工具只需要 Python 3（标准库）。
+- 只有使用可选的第 4–6 步时才需要 PATH 上有 `minimap2` + `samtools`。
 
-## Usage
+## 用法
 
-Multi-pass SRA fastq (e.g. UMI-Iso-Seq / Kinnex-style, header `movie/zmw/...`):
+多 pass SRA fastq（UMI-Iso-Seq / Kinnex 类，header 为 `movie/zmw/...`）：
 
 ```bash
 ./subreads2isofq.sh --sample SRR29312121 --raw SRR29312121.fastq.gz \
     --outdir out/ --zmw-cap 4 --threads 32
-# core product: out/ec/SRR29312121.ec.dedup.fq.gz
+# 核心产物：out/ec/SRR29312121.ec.dedup.fq.gz
 ```
 
-Plain CLR data (one read = one molecule, no cap needed):
+普通 CLR 数据（一条 read 就是一个分子，无需限流）：
 
 ```bash
 ./subreads2isofq.sh --sample myrun --raw clr.fastq.gz --outdir out/
-# core product: out/ec/myrun.ec.fq.gz
+# 核心产物：out/ec/myrun.ec.fq.gz
 ```
 
-Multiple runs of the same sample can be concatenated and corrected jointly —
-cross-run overlap evidence rescues low-coverage transcripts:
+同一样本的多个 run 可以拼接后合并纠错——跨 run 的重叠证据能救回低覆盖
+转录本：
 
 ```bash
 cat run1.fq.gz run2.fq.gz run3.fq.gz > merged.fq.gz
 ./subreads2isofq.sh --sample merged --raw merged.fq.gz --outdir out/
 ```
 
-Add evidence-grade filtering (and polishing) by passing the reference:
+传入参考基因组/注释即可追加证据级过滤（和 polish）：
 
 ```bash
 ./subreads2isofq.sh --sample SRR29312121 --raw SRR29312121.fastq.gz \
@@ -82,59 +78,54 @@ Add evidence-grade filtering (and polishing) by passing the reference:
     --genome genome.fa --gff annotation.gff3 --sr-bam rnaseq.sorted.bam
 ```
 
-All stages are idempotent: re-running skips steps whose outputs already exist.
+所有步骤都是幂等的：重跑时已有产物的步骤自动跳过。
 
-## Real-data results
+## 实测结果
 
-- *Arabidopsis thaliana* UMI-Iso-Seq (SRP512289, leaf; ~32 passes/ZMW before
-  capping): 74.4% of 1.12M capped subreads corrected (3 rounds), deduplicated
-  to 297,349 molecules; median identity to the reference genome **0.9989**
-  after filtering.
-- *Oryza sativa* CLR Iso-Seq (PRJDB8306, 9 runs merged): median identity
-  0.88–0.96 per single run → **0.97–0.998** after joint correction.
+- 拟南芥 UMI-Iso-Seq（SRP512289，叶；限流前 ~32 pass/ZMW）：112 万条限流
+  后 subreads 纠错 3 轮、**74.4% 被纠正**，去重得 297,349 个分子；过滤后
+  对参考基因组中位一致度 **0.9989**。
+- 水稻 CLR Iso-Seq（PRJDB8306，9 run 合并）：单 run 中位一致度
+  0.88–0.96 → 合并纠错后 **0.97–0.998**。
 
-## In the genome browser
+## 基因组浏览器里的效果
 
-**Joint correction rescues low-coverage transcripts** (rice, PRJDB8306).
-Same locus, top to bottom: raw CLR reads → single-run correction → 9-run
-joint correction → joint + `splice:hq`. Reads get progressively cleaner and
-more complete as cross-run overlap evidence accumulates.
+**合并纠错救回低覆盖转录本**（水稻，PRJDB8306）。同一基因座，从上到下：
+raw CLR → 单 run 纠错 → 9 run 合并纠错 → 合并 + `splice:hq`。随着跨 run
+重叠证据累积，读段逐级变干净、变完整。
 
-![raw vs single-run vs joint correction](docs/img/osa_raw_single_merged_ec.png)
+![raw vs 单run纠错 vs 合并纠错](docs/img/osa_raw_single_merged_ec.png)
 
-**The high-confidence filter removes junk, keeps real isoforms** (rice chr11,
-30 kb multi-gene region). Filtered joint-corrected evidence over BRAKER and
-reference annotations: tidy canonical junctions, no gDNA drifts, no stray
-splice arcs.
+**高置信过滤去芜存菁**（水稻 chr11，30 kb 多基因区）。过滤后的合并纠错
+证据叠在 BRAKER 与参考注释上：junction 整齐且全为经典类型，没有 gDNA
+漂移、没有乱飘的剪接弧。
 
-![filtered evidence set](docs/img/osa_filtered_evidence.png)
+![过滤后的证据集](docs/img/osa_filtered_evidence.png)
 
-**Stray junctions removed, real genes untouched** (Arabidopsis chr1). Top:
-corrected, deduplicated reads *before* filtering — the locus is crisscrossed
-by long stray splice arcs (mostly minimap2 `-u b` strand-inconsistent
-alignments) and scattered junk. Bottom: after filtering — only clean read
-stacks over the two annotated genes remain, junction bundles matching the
-reference structure (bottom tracks: ANNEVO / Helixer / Tiberius / reference).
+**乱飘 junction 被清除，真实基因完好**（拟南芥 chr1）。上图：纠错去重后、
+过滤前的 reads——整个基因座被长长的乱飘剪接弧（多为 minimap2 `-u b` 双链
+搜索导致的链不一致比对）和零散垃圾覆盖。下图：过滤后——只剩两个注释基因
+上干净的读段堆，junction 束与参考结构一致（底部轨道：ANNEVO / Helixer /
+Tiberius / 参考注释）。
 
-![stray junctions removed](docs/img/ath_stray_junctions_removed.jpg)
+![乱飘junction被清除](docs/img/ath_stray_junctions_removed.jpg)
 
-**Before vs after filtering, second locus** (Arabidopsis chr1). Same
-comparison at a denser locus: pre-filter pileups with off-scale coverage and
-spurious arcs (top) collapse into tidy isoform stacks after filtering
-(middle), consistent across all four annotation tracks (bottom).
+**过滤前后对比（第二个基因座）**（拟南芥 chr1）。更密集的基因座上的同一
+对比：过滤前覆盖度爆表、假弧横飞（上），过滤后收敛为整齐的 isoform 读段
+堆（中），与四条注释轨道一致（下）。
 
-![ath pre-filter vs filtered](docs/img/ath_prefilter_vs_filtered.jpg)
+![ath 过滤前后对比](docs/img/ath_prefilter_vs_filtered.jpg)
 
-## Notes
+## 备注
 
-- ZMW identity is parsed from SRA PacBio headers (`movie/zmw/start_end`,
-  token 2). For fastq without such headers every read is treated as its own
-  molecule — `--zmw-cap`/`dedup_zmw` then degrade to no-ops, so plain CLR/ONT
-  data passes through unharmed.
-- The correction engine is a standalone extraction of hifiasm's overlap-based
-  error corrector (via himt-rs), tuned here for high-error long reads.
+- ZMW 身份从 SRA PacBio header（`movie/zmw/start_end`，第 2 个空白分隔
+  字段）解析。没有这种 header 的 fastq，每条 read 被视为独立分子——
+  `--zmw-cap`/`dedup_zmw` 自动退化为无操作，普通 CLR/ONT 数据原样通过，
+  不受任何影响。
+- 纠错引擎是 hifiasm 重叠纠错器的独立抽取版（经 himt-rs），此处针对高
+  错误率长读长做了调参。
 
-## License
+## 许可
 
-MIT (see `LICENSE`). The correction engine derives from
-[hifiasm](https://github.com/chhylp123/hifiasm) (MIT).
+MIT（见 `LICENSE`）。纠错引擎源自
+[hifiasm](https://github.com/chhylp123/hifiasm)（MIT）。
