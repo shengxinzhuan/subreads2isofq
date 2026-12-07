@@ -102,8 +102,11 @@ raw.fq.gz → ① ZMW cap → ② overlap correction → ③ molecular dedup →
 
 ## Advanced
 
-Joint correction of multiple runs of the same sample (cross-run evidence
-rescues low-coverage transcripts — recommended):
+Joint correction of multiple runs of the same sample — **strongly recommended
+for CLR**: per-run error is high and low-coverage transcripts stand alone;
+pooling runs lets cross-run overlap evidence rescue them (rice: identity
+0.88–0.96 → 0.97–0.998). **For HiFi-grade data, don't bother** — single-run
+correction is already enough, and merging only adds compute.
 
 ```bash
 cat run1.fq.gz run2.fq.gz run3.fq.gz > merged.fq.gz
