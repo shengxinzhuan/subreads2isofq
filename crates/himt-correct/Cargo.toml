@@ -1,0 +1,18 @@
+[package]
+name = "himt-correct"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+himt-seq = { path = "../himt-seq" }
+anyhow = { workspace = true }
+log = { workspace = true }
+rayon = { workspace = true }
+rustc-hash = { workspace = true }
+minimap2 = { workspace = true }
+# link dependency only: packed::alloc_release calls mi_collect on the CLI's
+# global allocator. Anchored via libmimalloc_sys::mi_free so rustc keeps the
+# rlib (and its native `-l mimalloc`) in every binary linking this crate.
+# Same version the workspace already locks for the CLI's mimalloc.
+libmimalloc-sys = "0.1.49"

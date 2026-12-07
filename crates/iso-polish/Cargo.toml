@@ -1,0 +1,20 @@
+[package]
+name = "iso-polish"
+description = "Consensus-level short-read polisher for corrected long reads (locus-guarded k-mer spectrum repair)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+himt-seq = { path = "../himt-seq" }
+anyhow.workspace = true
+clap.workspace = true
+log.workspace = true
+env_logger.workspace = true
+rustc-hash.workspace = true
+rayon.workspace = true
+flate2.workspace = true
+
+[dev-dependencies]
+rand.workspace = true
+tempfile = "3"

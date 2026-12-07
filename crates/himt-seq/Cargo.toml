@@ -1,0 +1,18 @@
+[package]
+name = "himt-seq"
+description = "Shared foundation: fastx IO, 2-bit sequence, k-mer counting, translation"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+needletail.workspace = true
+flate2.workspace = true
+rustc-hash.workspace = true
+rayon.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+log.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

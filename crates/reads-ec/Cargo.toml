@@ -1,0 +1,20 @@
+[package]
+name = "reads-ec"
+description = "Standalone read error correction extracted from himt-rs (hifiasm-EC port)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "reads-ec"
+path = "src/main.rs"
+
+[dependencies]
+himt-seq = { path = "../himt-seq" }
+himt-correct = { path = "../himt-correct" }
+clap.workspace = true
+anyhow.workspace = true
+env_logger.workspace = true
+log.workspace = true
+mimalloc.workspace = true
+flate2.workspace = true

@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = ""
+
+[workspace.dependencies]
+clap = { version = "4", features = ["derive"] }
+rayon = "1"
+mimalloc = "0.1.52"
+needletail = "0.7"
+flate2 = { version = "1", features = ["zlib-rs"] }
+niffler = "2"
+rustc-hash = "2"
+rand = "0.9"
+anyhow = "1"
+thiserror = "2"
+log = "0.4"
+env_logger = "0.11"
+minimap2 = "0.1.31"
+
