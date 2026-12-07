@@ -2,139 +2,140 @@
 
 [中文](README.md) | **English**
 
-Recover high-quality Iso-Seq reads from SRA fastq files that lost the original
-PacBio `subreads.bam`.
+Got PacBio Iso-Seq fastq from SRA that the official pipeline can't touch?
+This tool rescues one high-quality full-length read per molecule.
 
-## The problem
+## When you need it
 
-Many public Iso-Seq datasets were submitted to NCBI/ENA/DDBJ as plain fastq.
-When the submission is **multi-pass subreads** (the polymerase read chopped
-into per-pass pieces, header like `movie/zmw/start_end`), the information
-needed by the official CCS pipeline (`pbccs`) — chemistry metadata in the
-BAM — is gone for good, and `pbccs` refuses fastq-converted inputs. What
-remains is a pile of redundant, ~85–90% accurate passes of each molecule.
+- You downloaded Iso-Seq data from SRA and want HiFi reads via `pbccs` — but
+  it demands the original `subreads.bam`, and SRA only kept the fastq.
+  **Dead end.**
+- You open the fastq and the headers look like `m64033_230607_190857/4/0_3708`:
+  each molecule was chopped into dozens of passes, each pass 10–15% wrong.
+  Too dirty to use, too precious to throw away.
+- Or you have plain CLR data whose error rate makes downstream alignment and
+  annotation painful.
 
-`subreads2isofq` turns that pile back into **one high-accuracy read per
-molecule**, without any PacBio proprietary tooling:
+What this tool does: **pool all passes of the same molecule, correct them
+against each other, and hand you back one clean, complete read per molecule.**
 
-```
-raw.fq.gz ──[zmw_cap]──> reads-ec --py_ont --clr ──[dedup_zmw]──>
-    one high-quality read per ZMW molecule
-    ──(optional)──> splice alignment ──> high-confidence filter
-    ──(optional)──> short-read-guided polish
-```
-
-1. **zmw_cap** *(optional)* — keep at most N passes per ZMW. Multi-pass runs
-   can average dozens of passes per molecule; capping bounds correction
-   runtime without losing evidence.
-2. **reads-ec `--py_ont --clr`** — all-vs-all overlap error correction ported
-   from hifiasm's corrector, with a CLR-tolerant preset: seed-chaining DP
-   threshold raised (31→128), overlap error rate up to 30%, and the ONT read
-   filter (which would discard pessimistic-quality PacBio CLR reads) disabled.
-3. **dedup_zmw** — after correction, collapse each ZMW back to a single
-   molecule, keeping the longest corrected read. reads-ec renames records to
-   sequential ids but preserves input order, so the join is by record index.
-4. **filter_isoseq** *(optional, needs `--genome`/`--gff`)* — splice-align
-   (`minimap2 -ax splice -u b`) and drop gDNA-like reads, reads with
-   non-canonical/stray junctions, and unsupported novel junctions. Better a
-   smaller clean set than a larger noisy one.
-5. **iso-polish** *(optional, needs `--sr-bam`)* — consensus-guided polishing
-   of the *filtered* reads with short-read evidence. Only safe on the clean
-   filtered set; do not run it on raw alignments.
-
-## Install
+## Quick start
 
 ```bash
-cargo build --release          # builds target/release/{reads-ec,iso-polish}
-```
+git clone https://github.com/shengxinzhuan/subreads2isofq.git
+cd subreads2isofq
+cargo build --release
 
-- Python 3 (stdlib only) for the helper tools.
-- `minimap2` + `samtools` on PATH only if you use the optional stages 4–6.
-
-## Usage
-
-Multi-pass SRA fastq (e.g. UMI-Iso-Seq / Kinnex-style, header `movie/zmw/...`):
-
-```bash
-./subreads2isofq.sh --sample SRR29312121 --raw SRR29312121.fastq.gz \
+./subreads2isofq.sh --sample mysample --raw SRRxxxx.fastq.gz \
     --outdir out/ --zmw-cap 4 --threads 32
-# core product: out/ec/SRR29312121.ec.dedup.fq.gz
 ```
 
-Plain CLR data (one read = one molecule, no cap needed):
+When it finishes, take this file:
 
-```bash
-./subreads2isofq.sh --sample myrun --raw clr.fastq.gz --outdir out/
-# core product: out/ec/myrun.ec.fq.gz
+```
+out/ec/mysample.ec.dedup.fq.gz     # one high-quality read per molecule
 ```
 
-Multiple runs of the same sample can be concatenated and corrected jointly —
-cross-run overlap evidence rescues low-coverage transcripts:
+- Plain CLR data (one read = one molecule)? Just drop `--zmw-cap 4`.
+- Want an even cleaner set? Add `--genome`/`--gff` for evidence-grade
+  filtering — see "Advanced" below.
+- Everything is idempotent: re-running skips finished steps.
+
+## Results
+
+**Arabidopsis UMI-Iso-Seq** (SRP512289, leaf, ~32 passes/molecule): of 1.12M
+capped subreads, 74.4% corrected; deduplicated to 297,349 molecules; median
+identity to the reference genome after filtering **0.9989**.
+
+**Rice CLR Iso-Seq** (PRJDB8306, 9 runs corrected jointly): per-run identity
+0.88–0.96 → **0.97–0.998** after joint correction. Low-coverage transcripts
+are rescued by cross-run evidence.
+
+Better seen in a genome browser.
+
+Same locus, top to bottom: raw → single-run correction → 9-run joint
+correction → joint + stringent alignment. Reads get visibly cleaner and more
+complete at each step:
+
+![raw vs single-run vs joint correction](docs/img/osa_raw_single_merged_ec.png)
+
+Before vs after filtering (Arabidopsis chr1): on top, corrected and
+deduplicated reads *before* filtering — the locus is crisscrossed by stray
+splice arcs and junk; below, after filtering only tidy read stacks over the
+two real genes remain, junction bundles matching the reference:
+
+![stray junctions removed](docs/img/ath_stray_junctions_removed.jpg)
+
+The final filtered evidence set (rice chr11, 30 kb multi-gene region) over
+BRAKER and reference annotations:
+
+![filtered evidence set](docs/img/osa_filtered_evidence.png)
+
+Another Arabidopsis locus, before/after filtering, with all four annotation
+tracks (ANNEVO / Helixer / Tiberius / reference) at the bottom:
+
+![ath pre-filter vs filtered](docs/img/ath_prefilter_vs_filtered.jpg)
+
+## How it works
+
+```
+raw.fq.gz → ① ZMW cap → ② overlap correction → ③ molecular dedup → reads
+                                                                    ↓ (optional)
+                              ④ splice alignment → ⑤ filter → ⑥ short-read polish
+```
+
+1. **ZMW cap** (`--zmw-cap N`): multi-pass data can carry dozens of passes per
+   molecule; N is plenty for correction and bounds runtime.
+2. **Overlap correction**: engine ported from
+   [hifiasm](https://github.com/chhylp123/hifiasm)'s corrector, retuned for
+   high-error long reads (looser seed threshold, up to 30% overlap error, and
+   the ONT read filter that would wrongly discard CLR reads disabled).
+3. **Molecular dedup**: keep the longest corrected read per ZMW — that's the
+   "one read per molecule".
+4. **Splice alignment**: `minimap2 -ax splice -u b`, needs a reference genome.
+5. **High-confidence filter**: drops gDNA-like reads (no junctions, pasted
+   onto the genome), reads with stray/non-canonical junctions, and novel
+   junctions supported by nothing else genome-wide. Principle: **better
+   smaller and clean than larger and dirty.**
+6. **Short-read polish**: with RNA-seq at hand, one more consensus round
+   guided by short reads (only safe on the filtered, clean set).
+
+## Advanced
+
+Joint correction of multiple runs of the same sample (cross-run evidence
+rescues low-coverage transcripts — recommended):
 
 ```bash
 cat run1.fq.gz run2.fq.gz run3.fq.gz > merged.fq.gz
 ./subreads2isofq.sh --sample merged --raw merged.fq.gz --outdir out/
 ```
 
-Add evidence-grade filtering (and polishing) by passing the reference:
+Add a reference genome for filtering and polishing:
 
 ```bash
-./subreads2isofq.sh --sample SRR29312121 --raw SRR29312121.fastq.gz \
+./subreads2isofq.sh --sample mysample --raw SRRxxxx.fastq.gz \
     --outdir out/ --zmw-cap 4 --threads 32 \
     --genome genome.fa --gff annotation.gff3 --sr-bam rnaseq.sorted.bam
 ```
 
-All stages are idempotent: re-running skips steps whose outputs already exist.
+Dependencies: the core three stages need only `cargo build --release` and
+Python 3 (stdlib); stages ④–⑥ need `minimap2` and `samtools` on PATH.
 
-## Real-data results
+## FAQ
 
-- *Arabidopsis thaliana* UMI-Iso-Seq (SRP512289, leaf; ~32 passes/ZMW before
-  capping): 74.4% of 1.12M capped subreads corrected (3 rounds), deduplicated
-  to 297,349 molecules; median identity to the reference genome **0.9989**
-  after filtering.
-- *Oryza sativa* CLR Iso-Seq (PRJDB8306, 9 runs merged): median identity
-  0.88–0.96 per single run → **0.97–0.998** after joint correction.
+**My fastq headers don't look like `movie/zmw/...` — what happens?**
+Nothing bad. Every read is treated as its own molecule; `--zmw-cap` and dedup
+degrade to no-ops, and plain CLR/ONT data passes through unharmed.
 
-## In the genome browser
+**Will correction mix up paralogs (duplicated genes)?**
+Overlap correction only joins highly similar reads; on rice (with its
+whole-genome duplication background) measured cross-paralog contamination was
+0.03%. The filter and polish stages add further guards.
 
-**Joint correction rescues low-coverage transcripts** (rice, PRJDB8306).
-Same locus, top to bottom: raw CLR reads → single-run correction → 9-run
-joint correction → joint + `splice:hq`. Reads get progressively cleaner and
-more complete as cross-run overlap evidence accumulates.
-
-![raw vs single-run vs joint correction](docs/img/osa_raw_single_merged_ec.png)
-
-**The high-confidence filter removes junk, keeps real isoforms** (rice chr11,
-30 kb multi-gene region). Filtered joint-corrected evidence over BRAKER and
-reference annotations: tidy canonical junctions, no gDNA drifts, no stray
-splice arcs.
-
-![filtered evidence set](docs/img/osa_filtered_evidence.png)
-
-**Stray junctions removed, real genes untouched** (Arabidopsis chr1). Top:
-corrected, deduplicated reads *before* filtering — the locus is crisscrossed
-by long stray splice arcs (mostly minimap2 `-u b` strand-inconsistent
-alignments) and scattered junk. Bottom: after filtering — only clean read
-stacks over the two annotated genes remain, junction bundles matching the
-reference structure (bottom tracks: ANNEVO / Helixer / Tiberius / reference).
-
-![stray junctions removed](docs/img/ath_stray_junctions_removed.jpg)
-
-**Before vs after filtering, second locus** (Arabidopsis chr1). Same
-comparison at a denser locus: pre-filter pileups with off-scale coverage and
-spurious arcs (top) collapse into tidy isoform stacks after filtering
-(middle), consistent across all four annotation tracks (bottom).
-
-![ath pre-filter vs filtered](docs/img/ath_prefilter_vs_filtered.jpg)
-
-## Notes
-
-- ZMW identity is parsed from SRA PacBio headers (`movie/zmw/start_end`,
-  token 2). For fastq without such headers every read is treated as its own
-  molecule — `--zmw-cap`/`dedup_zmw` then degrade to no-ops, so plain CLR/ONT
-  data passes through unharmed.
-- The correction engine is a standalone extraction of hifiasm's overlap-based
-  error corrector (via himt-rs), tuned here for high-error long reads.
+**How does this relate to pbccs?**
+pbccs needs chemistry metadata from the original `subreads.bam`, which SRA
+fastq doesn't carry — it can never run on such data. This tool needs nothing
+PacBio-proprietary; it works purely at the sequence level.
 
 ## License
 
